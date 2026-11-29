@@ -18,9 +18,9 @@ export interface AppEnv {
   GH_APP_INSTALLATION_ID?: string
   /** GitHub App 私钥（PKCS#8 PEM，整段放 Secret） */
   GH_APP_PRIVATE_KEY?: string
-  /** GitHub Webhook 的 HMAC 密钥，未配置则不校验（仅限本地调试） */
+  /** GitHub Webhook 的 HMAC 密钥，未配置则拒绝该平台的全部请求（fail-closed） */
   GITHUB_WEBHOOK_SECRET?: string
-  /** Gitee Webhook 密码，Gitee 用明文密码而非 HMAC */
+  /** Gitee Webhook 密码，Gitee 用明文密码而非 HMAC；未配置同样拒绝请求 */
   GITEE_WEBHOOK_SECRET?: string
   /** GitHub API 基址，仅 GitHub Enterprise 需要覆写 */
   GITHUB_API?: string

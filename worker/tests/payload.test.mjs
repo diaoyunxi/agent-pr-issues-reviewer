@@ -2,19 +2,56 @@
  * Worker 触发规则端到端单测：直接调 fetch handler，看哪些事件会入队、mode 是什么。
  *
  * 用假的 waitUntil + 打桩的 fetch 拦住"写本仓库 tasks/"这一步，不产生任何真实请求。
+ * 认证相关用例覆盖 PR #63 修复前的绕过路径：伪造平台头 + 缺密钥 fail-open。
  */
 
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import { test } from 'node:test'
 
-const ENV = { CONTROL_REPO: 'me/agent-pr-reviewer', GITHUB_PAT: 'x', BOT_NAME: 'agent-pr-reviewer' }
+const GH_SECRET = 'github-secret-for-test'
+const GITEE_SECRET = 'gitee-secret-for-test'
 
-/** 跑一次 webhook，返回 {status, task}；204 表示按规则丢弃 */
-async function dispatch(payload, event, env = ENV) {
+const ENV = {
+  CONTROL_REPO: 'me/agent-pr-reviewer',
+  GITHUB_PAT: 'x',
+  BOT_NAME: 'agent-pr-reviewer',
+  GITHUB_WEBHOOK_SECRET: GH_SECRET,
+  GITEE_WEBHOOK_SECRET: GITEE_SECRET,
+}
+
+/** 只启用 GitHub 的部署：Gitee 密钥缺失，正是修复前可被绕过的配置 */
+const GITHUB_ONLY_ENV = {
+  CONTROL_REPO: ENV.CONTROL_REPO,
+  GITHUB_PAT: ENV.GITHUB_PAT,
+  BOT_NAME: ENV.BOT_NAME,
+  GITHUB_WEBHOOK_SECRET: GH_SECRET,
+}
+
+function githubSignature(body, secret = GH_SECRET) {
+  return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+}
+
+/**
+ * 跑一次 webhook，返回 {status, body, task}；204 表示按规则丢弃。
+ * 默认按 GitHub 发送并自动附上合法 HMAC 签名，保证原有触发规则用例不受影响。
+ */
+async function dispatch(payload, event, options = {}) {
+  const {
+    env = ENV,
+    provider = 'github',
+    headers = {},
+    rawBody,
+    signature = 'auto',
+    giteeToken,
+    url = 'https://w.example/',
+  } = options
+
   const worker = (await import('../src/index.ts')).default
   const pushed = []
+  const pending = []
   const originalFetch = globalThis.fetch
-  globalThis.fetch = async (url, init) => {
+  globalThis.fetch = async (_url, init) => {
     pushed.push(JSON.parse(new TextDecoder().decode(
       Uint8Array.from(atob(JSON.parse(init.body).content), (c) => c.charCodeAt(0)),
     )))
@@ -25,18 +62,28 @@ async function dispatch(payload, event, env = ENV) {
       pending.push(promise)
     },
   }
-  const pending = []
+
   try {
+    const body = rawBody ?? JSON.stringify(payload)
+    const reqHeaders = { 'content-type': 'application/json', ...headers }
+    if (provider === 'github') {
+      reqHeaders['x-github-event'] ??= event
+      if (signature === 'auto') {
+        reqHeaders['x-hub-signature-256'] = githubSignature(body, env.GITHUB_WEBHOOK_SECRET ?? GH_SECRET)
+      } else if (signature) {
+        reqHeaders['x-hub-signature-256'] = signature
+      }
+    } else {
+      reqHeaders['x-gitee-event'] ??= event
+      if (giteeToken !== undefined) reqHeaders['x-gitee-token'] = giteeToken
+    }
+
     const res = await worker.fetch(
-      new Request('https://w.example/', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-github-event': event },
-        body: JSON.stringify(payload),
-      }),
+      new Request(url, { method: 'POST', headers: reqHeaders, body }),
       env,
     )
     await Promise.all(pending)
-    return { status: res.status, task: pushed[0] ?? null }
+    return { status: res.status, body: await res.text(), task: pushed[0] ?? null }
   } finally {
     globalThis.fetch = originalFetch
     delete globalThis.ctx
@@ -45,6 +92,13 @@ async function dispatch(payload, event, env = ENV) {
 
 const repo = { full_name: 'owner/repo', clone_url: 'https://github.com/owner/repo.git' }
 const pr = { number: 7, title: 't', body: 'body', html_url: 'u', user: { login: 'a' }, head: {}, base: {} }
+
+const giteeRepo = { full_name: 'owner/repo', html_url: 'https://gitee.com/owner/repo' }
+const giteePr = {
+  action: 'open',
+  repository: giteeRepo,
+  pull_request: { ...pr },
+}
 
 test('PR 开启：默认 review', async () => {
   const { status, task } = await dispatch({ action: 'opened', repository: repo, pull_request: pr }, 'pull_request')
@@ -126,4 +180,83 @@ test('评论事件：必须 @APP 名 + 模式才处理', async () => {
   assert.equal(issueComment.status, 202)
   assert.equal(issueComment.task.is_issue, true)
   assert.equal(issueComment.task.mode, 'review')
+})
+
+test('GitHub 请求必须带合法 HMAC 签名', async () => {
+  const payload = { action: 'opened', repository: repo, pull_request: pr }
+
+  const missing = await dispatch(payload, 'pull_request', { signature: null })
+  assert.equal(missing.status, 401)
+  assert.match(missing.body, /Missing X-Hub-Signature-256/)
+  assert.equal(missing.task, null)
+
+  const wrong = await dispatch(payload, 'pull_request', { signature: 'sha256=deadbeef' })
+  assert.equal(wrong.status, 401)
+  assert.match(wrong.body, /Signature mismatch/)
+  assert.equal(wrong.task, null)
+
+  const ok = await dispatch(payload, 'pull_request')
+  assert.equal(ok.status, 202)
+  assert.equal(ok.task.mode, 'review')
+})
+
+test('密钥未配置时 fail-closed：不再静默放行', async () => {
+  const payload = { action: 'opened', repository: repo, pull_request: pr }
+  const noSecretsEnv = { CONTROL_REPO: ENV.CONTROL_REPO, GITHUB_PAT: ENV.GITHUB_PAT, BOT_NAME: ENV.BOT_NAME }
+
+  const github = await dispatch(payload, 'pull_request', { env: noSecretsEnv })
+  assert.equal(github.status, 401)
+  assert.match(github.body, /GitHub webhook secret is not configured/)
+  assert.equal(github.task, null)
+})
+
+test('伪造 X-Gitee-Event 无法绕过 GitHub HMAC 校验', async () => {
+  // 只配置了 GITHUB_WEBHOOK_SECRET 的部署：伪造 Gitee 头会把校验切到 Gitee 分支，
+  // 修复前该分支缺密钥直接放行，修复后必须 401 且不产生任务。
+  const spoofed = await dispatch(giteePr, 'Merge Request Hook', {
+    provider: 'gitee',
+    env: GITHUB_ONLY_ENV,
+  })
+  assert.equal(spoofed.status, 401)
+  assert.match(spoofed.body, /Gitee webhook secret is not configured/)
+  assert.equal(spoofed.task, null)
+})
+
+test('同时带两个平台标识头：400 Ambiguous webhook provider', async () => {
+  const payload = { action: 'opened', repository: repo, pull_request: pr }
+  const ambiguous = await dispatch(payload, 'pull_request', {
+    headers: { 'x-gitee-event': 'Merge Request Hook' },
+  })
+  assert.equal(ambiguous.status, 400)
+  assert.match(ambiguous.body, /Ambiguous webhook provider/)
+  assert.equal(ambiguous.task, null)
+
+  // 即便 attacker 带上了合法 GitHub 签名，歧义请求依然被拒
+  const signed = await dispatch(payload, 'pull_request', {
+    headers: { 'x-gitee-event': 'Merge Request Hook' },
+  })
+  assert.equal(signed.status, 400)
+  assert.equal(signed.task, null)
+})
+
+test('Gitee 合法路径回归：正确 token 才入队', async () => {
+  const ok = await dispatch(giteePr, 'Merge Request Hook', {
+    provider: 'gitee',
+    giteeToken: GITEE_SECRET,
+  })
+  assert.equal(ok.status, 202)
+  assert.equal(ok.task.provider, 'gitee')
+  assert.equal(ok.task.pr_number, 7)
+
+  const wrong = await dispatch(giteePr, 'Merge Request Hook', {
+    provider: 'gitee',
+    giteeToken: 'wrong-token',
+  })
+  assert.equal(wrong.status, 401)
+  assert.match(wrong.body, /Invalid Gitee token/)
+  assert.equal(wrong.task, null)
+
+  const none = await dispatch(giteePr, 'Merge Request Hook', { provider: 'gitee' })
+  assert.equal(none.status, 401)
+  assert.equal(none.task, null)
 })

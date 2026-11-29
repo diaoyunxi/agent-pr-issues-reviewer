@@ -58,7 +58,8 @@
 | `GH_APP_INSTALLATION_ID` | 是 | 与 GitHub 侧同一个安装 ID | `98765432` |
 | `GH_APP_PRIVATE_KEY` | 是 | 与 GitHub 侧同一份私钥 PEM | `-----BEGIN PRIVATE KEY-----\nMIIE...` |
 
-> `GITHUB_WEBHOOK_SECRET` 缺失时 Worker 会放行所有请求，**线上务必配置**。
+> `GITHUB_WEBHOOK_SECRET` / `GITEE_WEBHOOK_SECRET` 未配置时，Worker 会**拒绝**对应平台的全部请求（401），
+> 不再静默放行；只给实际启用的平台配置密钥，未启用的平台保持拒绝状态。
 > App 三项填了就用 App 身份，拿不到令牌自动回退 `GITHUB_PAT` / `GITEE_PAT`。
 
 ### 明文变量（`wrangler.toml` 的 `[vars]`，非敏感）

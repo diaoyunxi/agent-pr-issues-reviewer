@@ -69,6 +69,9 @@ export default {
     // 原始报文必须只读一次，后续签名校验和解析都用它
     const rawBody = await request.text()
     const provider = detectProvider(request)
+    if (provider === null) {
+      return new Response('Ambiguous webhook provider', { status: 400 })
+    }
 
     const authError = await verifySignature(provider, request, rawBody, env)
     if (authError) {
@@ -107,12 +110,14 @@ export default {
   },
 }
 
-function detectProvider(request: Request): 'github' | 'gitee' {
-  // Gitee 会带 X-Gitee-Token / X-Gitee-Event，GitHub 用 X-GitHub-Event
-  if (request.headers.get('x-gitee-event') || request.headers.get('x-gitee-token')) {
-    return 'gitee'
-  }
-  return 'github'
+function detectProvider(request: Request): 'github' | 'gitee' | null {
+  // 两个平台的标识头都由请求方提供。若同时出现，校验会走其中一条分支而
+  // 解析却可能读另一条分支的事件名，形成「按 A 校验、按 B 解析」的绕路，
+  // 因此直接拒绝这种歧义请求，而不是默认偏向某一个平台。
+  const gitee = request.headers.get('x-gitee-event') || request.headers.get('x-gitee-token')
+  const github = request.headers.get('x-github-event')
+  if (gitee && github) return null
+  return gitee ? 'gitee' : 'github'
 }
 
 /** 校验 Webhook 来源；返回错误文案表示校验失败，返回 null 表示通过 */
@@ -124,14 +129,16 @@ async function verifySignature(
 ): Promise<string | null> {
   if (provider === 'gitee') {
     const secret = env.GITEE_WEBHOOK_SECRET
-    if (!secret) return null
+    // 缺密钥时不能静默放行：否则只要伪造一个 X-Gitee-Event 头就能把请求
+    // 切到本分支、绕过 GitHub 的 HMAC 校验，未授权触发任务。
+    if (!secret) return 'Gitee webhook secret is not configured'
     // Gitee 不支持签名，只在 URL 查询串或 Header 里回带明文密码，用固定时间比较
     const token = request.headers.get('x-gitee-token') ?? new URL(request.url).searchParams.get('token') ?? ''
     return timingSafeEqual(token, secret) ? null : 'Invalid Gitee token'
   }
 
   const secret = env.GITHUB_WEBHOOK_SECRET
-  if (!secret) return null
+  if (!secret) return 'GitHub webhook secret is not configured'
 
   const signature = request.headers.get('x-hub-signature-256')
   if (!signature?.startsWith('sha256=')) {
@@ -175,8 +182,12 @@ function parsePayload(
   // 机器人 @ 名来自环境变量 BOT_NAME；不配就退化成"任意 @ 提及"
   const botName = (env.BOT_NAME ?? '').trim()
   // 评论事件（GitHub issue_comment / Gitee note）与 PR 等事件的处理规则不同，先区分开
-  const event = (request.headers.get('x-github-event') ?? request.headers.get('x-gitee-event') ?? '').trim()
-  const comment = event === 'issue_comment' || event === 'note'
+  // 事件名必须与 provider 来自同一个平台的头，否则又会出现「按 A 校验、
+  // 按 B 解析」的不一致（例如 gitee 校验 + github 的 issue_comment 分支）。
+  const event = (provider === 'gitee'
+    ? request.headers.get('x-gitee-event')
+    : request.headers.get('x-github-event')) ?? ''
+  const comment = event.trim() === 'issue_comment' || event.trim() === 'note'
   return provider === 'gitee'
     ? parseGiteePayload(payload, botName, comment)
     : parseGitHubPayload(payload, botName, comment)

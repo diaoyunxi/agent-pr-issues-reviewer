@@ -296,8 +296,9 @@ work 模式的任务里 `body` 是触发它的**评论正文**（不是 PR 描�
    只放 Secret，不进日志、不进任务 JSON；怀疑泄露就立即在 App 设置里重新生成私钥。
 4. **回退不能掩盖配置错误**：App 换发失败时会打印原因并降级到 PAT，
    评论身份会从 `xxx[bot]` 变回个人账号——发现身份不对，先去 Actions 日志里搜 `app_auth` / `App 令牌`。
-5. **签名校验必开**：`GITHUB_WEBHOOK_SECRET` 缺失时 Worker 会放行所有请求，仅限本地调试，
-   线上务必配置。
+5. **签名校验必开且 fail-closed**：任一平台 Webhook 密钥未配置时，Worker 一律返回 401，
+   不再静默放行；`GITHUB_WEBHOOK_SECRET` / `GITEE_WEBHOOK_SECRET` 只给实际启用的平台配置，
+   未启用的平台保持拒绝状态。同时带上 GitHub 与 Gitee 标识头的歧义请求返回 400。
 6. **防死循环**：清理提交靠 `paths` 过滤（删除 `tasks/*.json` 不匹配 `tasks/*.json` 的新增路径）
    加 `[skip ci]` 双保险。若自行改过 `paths`，务必回归验证一次。
 7. **仓库体积**：如需长期零堆积，切换 `repository_dispatch` 触发（workflow 已内置），
