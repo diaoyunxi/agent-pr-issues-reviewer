@@ -1,0 +1,13 @@
+name: Verify Deployed Worker
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runtime verification
+        env:
+          CF_KEY: ${{ secrets.CF_VERIFY_KEY }}
+          CF_EMAIL: ${{ secrets.CF_VERIFY_EMAIL }}
+        run: python3 .github/verify_worker.py
