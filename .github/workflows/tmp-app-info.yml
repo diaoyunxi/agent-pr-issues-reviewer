@@ -1,0 +1,28 @@
+name: tmp-app-info
+on:
+  workflow_dispatch:
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - name: info
+        env:
+          GH_APP_ID: ${{ secrets.GH_APP_ID }}
+          GH_APP_INSTALLATION_ID: ${{ secrets.GH_APP_INSTALLATION_ID }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_APP_PRIVATE_KEY" > /tmp/app.pem
+          NOW=$(date +%s)
+          HEADER=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          PAYLOAD=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$((NOW-60))" "$((NOW+540))" "$GH_APP_ID" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          SIGNATURE=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/app.pem | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          JWT="$HEADER.$PAYLOAD.$SIGNATURE"
+          echo "::add-mask::$JWT"
+          echo "APP_ID=$GH_APP_ID INSTALL_ID=$GH_APP_INSTALLATION_ID"
+          curl -s -H "Authorization: Bearer $JWT" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/app/installations/$GH_APP_INSTALLATION_ID" | jq '{id, app_id, app_slug, account_slug, target_type, account_login: .account.login, repository_selection, permissions}'
+          echo "--- app ---"
+          curl -s -H "Authorization: Bearer $JWT" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/app" | jq '{id, slug, name, owner: .owner.login, permissions}'
+          rm -f /tmp/app.pem
