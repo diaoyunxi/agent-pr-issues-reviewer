@@ -1,6 +1,10 @@
 name: tmp-model-probe
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/tmp-model-probe.yml'
 jobs:
   p:
     runs-on: ubuntu-latest
