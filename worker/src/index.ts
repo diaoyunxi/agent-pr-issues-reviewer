@@ -419,7 +419,11 @@ async function pushTaskToControlRepo(env: Env, task: ReviewTask): Promise<void> 
       'User-Agent': 'agent-pr-reviewer-worker',
     },
     body: JSON.stringify({
-      message: `chore: enqueue ${task.mode} task for ${task.repo}#${task.pr_number} [skip ci]`,
+      message: `chore: enqueue ${task.mode} task for ${task.repo}#${task.pr_number}`,
+      // 注意：入队提交不能带 [skip ci]。本仓库的 ai-review.yml 正是靠
+      // push 到 tasks/*.json 触发的，GitHub Actions 遇到 [skip ci] 会跳过该 workflow，
+      // 会导致「入队提交把自己要触发的审查流程跳过了」——任务永远跑不起来。
+      // 清理提交那边的 [skip ci] 才是对的（防死循环），两者不要混淆。
       content: base64Encode(JSON.stringify(task, null, 2)),
     }),
   })

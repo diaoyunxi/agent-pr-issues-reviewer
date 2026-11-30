@@ -1,5 +1,10 @@
 # Cloudflare Workers 配置（放在仓库根目录，Cloudflare Git 集成可直接识别并自动部署）
-name = 'agents-pr-issues-reviewer'
+# 注意：这里的 name 必须与线上已存在的 Worker 脚本名完全一致，
+# 否则 wrangler deploy 会新建一个同名脚本，而已绑定的域名和已注入的
+# secrets 都还挂在旧脚本上，等于部署到一个没人访问、也没有密钥的新脚本。
+# 线上脚本名：agent-pr-issues-reviewer（单数），已绑定域名
+# agents-pr-issues-reviewer.my-website.ccwu.cc。
+name = 'agent-pr-issues-reviewer'
 main = "worker/src/index.ts"
 compatibility_date = "2024-11-01"
 
@@ -16,5 +21,8 @@ compatibility_date = "2024-11-01"
 # CONTROL_REPO = 你 fork 后的仓库 owner/repo，Worker 把任务 JSON 推到这里，再由本仓库的 Actions 拉起 Agent。
 # 默认即本仓库名；如果你改过 fork 名，按实际填。
 CONTROL_REPO = "diaoyunxi/agent-pr-issues-reviewer"
+# BOT_NAME = 评论里 @ 的机器人名。必须配：配错或不配会退化成「任意 @ 提及都算触发」，
+# 会让 Issue 开启事件被误当成 @ 了机器人而入队（见 README 的触发规则表）。
+BOT_NAME = "ai-reviewer"
 
 # 非敏感的明文变量写在这里（会打进部署包，不要放令牌）：如 GITHUB_API / GITEE_API（自托管实例时用）。
