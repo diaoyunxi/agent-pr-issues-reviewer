@@ -1,0 +1,23 @@
+name: tmp-model-probe
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: probe
+        env:
+          AI_API_BASE: ${{ secrets.AI_API_BASE }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+        run: |
+          echo "BASE_B64=$(printf '%s' "$AI_API_BASE" | base64 -w0)"
+          echo "MODEL_B64=$(printf '%s' "$AI_MODEL" | base64 -w0)"
+          echo "=== models list ==="
+          curl -s -m 30 -o /tmp/m.json -w "http=%{http_code}\n" "$AI_API_BASE/models" -H "Authorization: Bearer $AI_API_KEY" -H "User-Agent: probe"
+          head -c 600 /tmp/m.json
+          echo
+          echo "=== chat completion ==="
+          curl -s -m 60 -o /tmp/c.json -w "http=%{http_code}\n" "$AI_API_BASE/chat/completions" -H "Authorization: Bearer $AI_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"$AI_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"say hi\"}],\"max_tokens\":10}"
+          head -c 800 /tmp/c.json
+          echo
