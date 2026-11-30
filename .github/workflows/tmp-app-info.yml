@@ -1,6 +1,9 @@
 name: tmp-app-info
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tmp-app-info.yml']
 jobs:
   info:
     runs-on: ubuntu-latest
