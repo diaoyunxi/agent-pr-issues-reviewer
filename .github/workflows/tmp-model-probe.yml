@@ -11,9 +11,24 @@ jobs:
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
         run: |
-          echo "=== models list body ==="
-          curl -s -m 30 "$AI_API_BASE/models" -H "Authorization: Bearer $AI_API_KEY" -H "User-Agent: probe" | head -c 700
-          echo
-          echo "=== chat body ==="
-          curl -s -m 60 "$AI_API_BASE/chat/completions" -H "Authorization: Bearer $AI_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"$AI_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"say hi\"}],\"max_tokens\":10}" | head -c 900
-          echo
+          echo "MODEL_CODES=$(printf '%s' "$AI_MODEL" | od -An -tu1 | tr -s ' ' | tr -d ' \n')"
+          echo "BASE_CODES=$(printf '%s' "$AI_API_BASE" | od -An -tu1 | tr -s ' ' | tr -d ' \n')"
+          echo "--- big prompt + tools test ---"
+          python3 <<'PYEOF'
+import json, os, urllib.request, urllib.error
+base = os.environ["AI_API_BASE"]; key = os.environ["AI_API_KEY"]; model = os.environ["AI_MODEL"]
+def call(payload, label):
+    req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "probe"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            print(label, r.status, r.read().decode()[:200])
+    except urllib.error.HTTPError as e:
+        print(label, e.code, e.read().decode()[:300])
+    except Exception as e:
+        print(label, "ERR", repr(e)[:200])
+call({"model": model, "messages": [{"role": "user", "content": "x" * 4000}], "max_tokens": 50}, "BIG4K:")
+call({"model": model, "messages": [{"role": "system", "content": "You are a code reviewer."}, {"role": "user", "content": "review this"}],
+      "max_tokens": 50,
+      "tools": [{"type": "function", "function": {"name": "bash", "description": "run shell", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}}}]}, "TOOLS:")
+PYEOF
