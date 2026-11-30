@@ -12,6 +12,6 @@ jobs:
       - name: probe
         env:
           AI_API_BASE: ${{ secrets.AI_API_BASE }}
-          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_API_KEY: *** secrets.AI_API_KEY }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
-        run: python .github/tmp_probe.py
+        run: python .github/tmp_probe2.py

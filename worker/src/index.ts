@@ -61,7 +61,10 @@ interface ReviewTask {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  // 第三个参数 ctx 是 Workers 运行时注入的 ExecutionContext，用来注册 waitUntil。
+  // 注意：globalThis.ctx 在 Workers 里并不存在，靠它注册后台任务时 waitUntil 从未生效，
+  // push 会随响应返回被终止，任务永远入不了队。
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') {
       return new Response('Method Not Allowed', { status: 405 })
     }
@@ -96,14 +99,11 @@ export default {
       console.error('push task failed', err)
     })
 
-    try {
-      // @ts-expect-error waitUntil 由 Cloudflare Workers 运行时注入
-      const ctx = globalThis.ctx
-      if (ctx?.waitUntil) {
-        ctx.waitUntil(work)
-      }
-    } catch {
-      // 非 Workers 运行环境（如单元测试）忽略
+    // waitUntil 保证响应返回后 push 仍会跑完；没有 ctx 时（比如单元测试）退化为同步等待
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(work)
+    } else {
+      await work
     }
 
     return new Response('Accepted', { status: 202 })

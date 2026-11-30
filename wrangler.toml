@@ -25,4 +25,9 @@ CONTROL_REPO = "diaoyunxi/agent-pr-issues-reviewer"
 # 会让 Issue 开启事件被误当成 @ 了机器人而入队（见 README 的触发规则表）。
 BOT_NAME = "ai-reviewer"
 
+# GITHUB_API = GitHub API 基址。本机 Worker 直连 api.github.com 会遇到 Cloudflare 525
+#（边缘到 GitHub 的 TLS 握手被中断），走自建 gh 代理 Worker 则正常。
+# 格式：<代理域名>/<原始 API 基址>。自托管实例可去掉这一行。
+GITHUB_API = "https://gh.my-website.ccwu.cc/https://api.github.com"
+
 # 非敏感的明文变量写在这里（会打进部署包，不要放令牌）：如 GITHUB_API / GITEE_API（自托管实例时用）。
