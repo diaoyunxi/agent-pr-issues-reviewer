@@ -1,4 +1,4 @@
 # Core dependencies
-openai>=3.59.0
+openai>=3.62.2
 openai-agents>=0.26.0
 requests>=2.34.2
