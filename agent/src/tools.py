@@ -53,7 +53,13 @@ def _recvall(conn: socket.socket, n: int) -> bytes:
 
 
 def _run_remote(ctx: ShellContext, command: str) -> str:
-    """把命令发给执行器 sidecar，拿回脱敏后的 stdout/stderr。"""
+    """把命令发给执行器 sidecar，拿回脱敏后的 stdout/stderr。
+
+    连不上或协议异常时抛错，由 run_bash 回退到本地执行，避免把「执行器不可用」
+    当成命令执行结果交给模型。
+    """
+    if len(command) > MAX_COMMAND_LENGTH:
+        return f"命令过长（{len(command)} 字符），最大允许 {MAX_COMMAND_LENGTH} 字符"
     family, addr = resolve_address()
     req = json.dumps({"command": command, "cwd": ctx.workdir, "timeout": ctx.timeout}).encode("utf-8")
     try:
@@ -62,10 +68,10 @@ def _run_remote(ctx: ShellContext, command: str) -> str:
             s.sendall(struct.pack(">I", len(req)) + req)
             hdr = _recvall(s, 4)
             if len(hdr) < 4:
-                return "执行器连接异常"
+                raise RuntimeError("执行器响应头不完整")
             resp = json.loads(_recvall(s, struct.unpack(">I", hdr)[0]).decode("utf-8"))
     except OSError as err:
-        return f"执行器连接失败：{err}"
+        raise RuntimeError(f"执行器连接失败：{err}") from err
 
     parts = []
     if resp.get("stdout"):
@@ -82,7 +88,6 @@ def _run_local(ctx: ShellContext, command: str) -> str:
     """无执行器时的本地回退：env 已被剔掉凭据，单条命令有超时与输出上限。"""
     if len(command) > MAX_COMMAND_LENGTH:
         return f"命令过长（{len(command)} 字符），最大允许 {MAX_COMMAND_LENGTH} 字符"
-    """无执行器时的本地回退：env 已被剔掉凭据，单条命令有超时与输出上限。"""
     try:
         proc = subprocess.run(
             ["bash", "-lc", command],  # noqa: S607

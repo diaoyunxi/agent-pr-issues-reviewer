@@ -1,5 +1,7 @@
 # 只有 httpx/requests 这类基础依赖 + OpenAI Agents SDK；SDK 内部自带工具调用循环，
 # 不再手写 chat/completions 的 tool_calls 处理
 openai-agents==0.26.0
+# app_auth.py / inline_comments.py / review.py 直接 import requests，CI 只装本文件，必须显式声明
+requests>=2.34.2
 # GitHub App 私钥签 JWT 需要 RS256 签名（app_auth.py 里用到）
 cryptography==50.0.2
