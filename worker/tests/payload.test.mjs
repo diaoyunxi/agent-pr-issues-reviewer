@@ -260,3 +260,28 @@ test('Gitee 合法路径回归：正确 token 才入队', async () => {
   assert.equal(none.status, 401)
   assert.equal(none.task, null)
 })
+
+test('Gitee 评论事件头为 Note Hook 时也能命中评论规则', async () => {
+  const notePayload = {
+    action: 'comment',
+    repository: giteeRepo,
+    issue: { number: 7, title: 't', user: {} },
+    comment: { body: '@agent-pr-reviewer review', user: { login: 'a' } },
+  }
+  const ok = await dispatch(notePayload, 'Note Hook', {
+    provider: 'gitee',
+    giteeToken: GITEE_SECRET,
+  })
+  assert.equal(ok.status, 202)
+  assert.equal(ok.task.mode, 'review')
+  assert.equal(ok.task.is_issue, true)
+
+  // 没有 @ 模式的普通评论仍然丢弃
+  const ignored = await dispatch(
+    { ...notePayload, comment: { body: '随便写点啥', user: { login: 'a' } } },
+    'Note Hook',
+    { provider: 'gitee', giteeToken: GITEE_SECRET },
+  )
+  assert.equal(ignored.status, 204)
+  assert.equal(ignored.task, null)
+})

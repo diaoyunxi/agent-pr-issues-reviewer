@@ -206,9 +206,12 @@ jobs:
 
       - name: Cleanup task file
         if: always()
+        env:
+          # task_file 来自仓库内文件名，属不可信输入；经 env 传递，避免插值进 run 脚本后
+          # 被 $(...) / 反引号之类的 shell 元字符夺走控制权（此 job 持有 PAT_TOKEN）。
+          TASK_FILE: ${{ steps.task.outputs.task_file }}
         run: |
           set -euo pipefail
-          TASK_FILE="${{ steps.task.outputs.task_file }}"
           if [ -z "$TASK_FILE" ] || [ ! -f "$TASK_FILE" ]; then
             echo "无任务文件需要清理" && exit 0
           fi

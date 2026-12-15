@@ -129,7 +129,14 @@ def main() -> int:
     ctx = build_context()
     provider = ctx["provider"]
     is_issue = ctx["is_issue"]
-    number = int(ctx["pr_number"] or 0)
+    # 任务 JSON 缺 pr_number 时 workflow 的 `jq -r` 会给出字符串 "null"，
+    # 直接 int() 会抛 ValueError 让进程在回写任何评论之前退出。
+    raw_number = ctx["pr_number"] or ""
+    try:
+        number = int(raw_number)
+    except (TypeError, ValueError):
+        print(f"[review] 任务编号非法（{raw_number!r}），按无编号处理")
+        number = 0
     repo = ctx["repo"]
     mode = (ctx.get("mode") or "review").lower()
     if mode not in TITLES:

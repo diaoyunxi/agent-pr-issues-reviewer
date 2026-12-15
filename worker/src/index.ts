@@ -172,6 +172,20 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
+/**
+ * 统一事件名：GitHub 用 snake_case，Gitee 下发的是 `Note Hook` / `Merge Request Hook`
+ * 这类带空格与 Hook 后缀的形式。这里去掉后缀、转成 snake_case，避免评论事件因
+ * 头值形如 `Note Hook` 而匹配不上精确的 'note'，导致评论链路静默失效。
+ */
+function normalizeEventName(event: string): string {
+  return event.trim().toLowerCase().replace(/\s*hook$/, '').trim().replace(/[\s-]+/g, '_')
+}
+
+/** 两个平台各自的评论事件名 */
+function isCommentEvent(event: string): boolean {
+  return event === 'issue_comment' || event === 'note'
+}
+
 /** 把两个平台的 Payload 归一化成同一份任务描述 */
 function parsePayload(
   provider: 'github' | 'gitee',
@@ -187,7 +201,7 @@ function parsePayload(
   const event = (provider === 'gitee'
     ? request.headers.get('x-gitee-event')
     : request.headers.get('x-github-event')) ?? ''
-  const comment = event.trim() === 'issue_comment' || event.trim() === 'note'
+  const comment = isCommentEvent(normalizeEventName(event))
   return provider === 'gitee'
     ? parseGiteePayload(payload, botName, comment)
     : parseGitHubPayload(payload, botName, comment)
