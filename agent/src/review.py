@@ -82,10 +82,22 @@ def _report(provider: str, repo: str, number: int, token: str, body: str, is_iss
     return 0
 
 
+def _disable_executor() -> None:
+    """回退本地执行前清掉执行器地址。
+
+    tools.run_bash 只看 EXECUTOR_SOCK / EXECUTOR_PORT 是否存在来决定走远程还是本地，
+    若启动失败仍留着这两个变量，之后每条 bash 命令都会去连一个不存在的执行器，
+    「回退本地执行」实际永远不会发生。
+    """
+    os.environ.pop("EXECUTOR_SOCK", None)
+    os.environ.pop("EXECUTOR_PORT", None)
+
+
 def _start_executor():
     """拉起持密钥的执行器 sidecar（独立进程）。AI 的 bash 命令会经它的 socket 转发，
     真令牌只存在于该进程，模型拿不到。返回 Popen，失败返回 None（回退本地执行）。"""
     if os.environ.get("ENABLE_EXECUTOR") == "0":
+        _disable_executor()
         return None
     # Linux CI 用 Unix socket；无 AF_UNIX 的平台（如本地 Windows）回退 TCP
     if hasattr(socket, "AF_UNIX") and not os.environ.get("EXECUTOR_PORT"):
@@ -101,6 +113,7 @@ def _start_executor():
             stderr=subprocess.DEVNULL,
         )
     except Exception as err:  # noqa: BLE001 - 执行器起不来就退回本地执行，不阻断审查
+        _disable_executor()
         print(f"[review] 执行器启动失败，回退本地执行：{err}")
         return None
     for _ in range(50):
@@ -110,6 +123,7 @@ def _start_executor():
     else:
         print("[review] 执行器未及时就绪，回退本地执行")
         _stop_executor(proc)
+        _disable_executor()
         return None
     print("[review] 执行器已就绪，AI 的 bash 走独立持密钥进程")
     return proc
