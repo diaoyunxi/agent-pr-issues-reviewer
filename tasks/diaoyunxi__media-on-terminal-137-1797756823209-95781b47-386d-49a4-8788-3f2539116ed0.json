@@ -1,0 +1,19 @@
+{
+  "provider": "github",
+  "repo": "diaoyunxi/media-on-terminal",
+  "pr_number": 137,
+  "is_issue": false,
+  "title": "fix: ffmpeg 自动安装补齐 sudo 用户确认",
+  "body": "## 问题\n\n`mp/utils.py` 的 `install_system_dependencies()` 已经加了用户确认环节，避免未经授权就使用 sudo 安装系统依赖；但同一文件里的 `check_ffmpeg()` 在检测不到 ffmpeg 时，Linux 分支直接按 `apt` / `pacman` / `dnf` 调用 `sudo apt update && sudo apt install -y ffmpeg` 等命令，完全没有确认。\n\n`main()` 每次启动都会调用 `check_and_install_dependencies()` → `check_ffmpeg()`。因此只要机器上缺 ffmpeg，单纯启动播放器就会静默触发特权安装；与安全提示里「避免未经授权的特权操作」的要求相矛盾，也可能在非交互环境里卡在 sudo 密码提示上。\n\n## 修复\n\n- 把确认逻辑抽成 `_confirm_system_install(packages)`：统一处理 `EOFError` / `KeyboardInterrupt`、非 `y` 输入与提示文案；顺便把 `confirm.lower()` 改为 `confirm.strip().lower()`。\n- `install_system_dependencies()` 改用该函数，原有确认语义不变。\n- `check_ffmpeg()` 的 Linux 分支在三条包管理器分支之前先调用确认；未确认则打印手动安装提示并返回，不再调用任何 `sudo`。\n\n## 验证\n\n新增 `tests/test_install_confirm.py`：用打桩模拟「无 ffmpeg 但有 apt 的 Linux」，验证拒绝确认、EOF 中断时没有任何 `sudo` 调用，确认后才出现 `sudo apt update` 与 `sudo apt install -y ffmpeg`，并回归 `install_system_dependencies()` 的确认行为。4 个用例本地通过。",
+  "html_url": "https://github.com/diaoyunxi/media-on-terminal/pull/137",
+  "user": "diaoyunxi",
+  "action": "opened",
+  "mode": "review",
+  "instruction": "",
+  "repo_url": "https://github.com/diaoyunxi/media-on-terminal.git",
+  "base_sha": "1662490748c4816b6fa84f45910ccceda01d1316",
+  "head_sha": "d5f5a48f114ae70ff68593125e51317374aff194",
+  "base_ref": "main",
+  "head_ref": "fix/confirm-sudo-ffmpeg-install",
+  "created_at": "2026-12-20T08:53:43.209Z"
+}
