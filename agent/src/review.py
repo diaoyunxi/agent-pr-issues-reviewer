@@ -129,7 +129,18 @@ def main() -> int:
     ctx = build_context()
     provider = ctx["provider"]
     is_issue = ctx["is_issue"]
-    number = int(ctx["pr_number"] or 0)
+    # 任务 JSON 缺 pr_number 时 workflow 的 `jq -r` 会给出字符串 "null"，
+    # 直接 int() 会抛 ValueError 让进程在回写任何评论之前退出。
+    raw_number = ctx["pr_number"] or ""
+    try:
+        number = int(raw_number)
+    except (TypeError, ValueError):
+        number = 0
+    # 没有合法编号就不知道回写到哪个 PR/Issue：work 模式尤其不能带着可推送的
+    # 令牌继续克隆和执行，必须先终止（也无法失败回写，只能靠 workflow 日志）。
+    if number <= 0:
+        print(f"[review] 任务编号缺失或非法（{raw_number!r}），拒绝执行")
+        return 1
     repo = ctx["repo"]
     mode = (ctx.get("mode") or "review").lower()
     if mode not in TITLES:

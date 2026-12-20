@@ -27,7 +27,7 @@ def call(payload, label):
         base + "/chat/completions",
         data=json.dumps(payload).encode(),
         headers={
-            "Authorization": "***" + key,
+            "Authorization": "Bearer " + key,
             "Content-Type": "application/json",
             "User-Agent": "probe",
         },

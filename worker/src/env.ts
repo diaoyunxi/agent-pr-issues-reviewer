@@ -26,4 +26,6 @@ export interface AppEnv {
   GITHUB_API?: string
   /** Gitee API 基址 */
   GITEE_API?: string
+  /** 允许从评论触发 work 模式的可信用户名（逗号分隔，Gitee 等无权限字段的平台必需） */
+  TRUSTED_COMMENTERS?: string
 }

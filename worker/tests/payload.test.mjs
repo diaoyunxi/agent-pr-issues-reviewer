@@ -45,16 +45,32 @@ async function dispatch(payload, event, options = {}) {
     signature = 'auto',
     giteeToken,
     url = 'https://w.example/',
+    enqueueStatus = 201,
+    store = new Map(),
   } = options
 
   const worker = (await import('../src/index.ts')).default
   const pushed = []
+  const putPaths = []
   const pending = []
   const originalFetch = globalThis.fetch
-  globalThis.fetch = async (_url, init) => {
-    pushed.push(JSON.parse(new TextDecoder().decode(
-      Uint8Array.from(atob(JSON.parse(init.body).content), (c) => c.charCodeAt(0)),
-    )))
+  // 模拟 GitHub Contents API：按路径保存已写入的任务，重复路径返回 422
+  globalThis.fetch = async (u, init) => {
+    const path = String(u).split('/contents/')[1] ?? String(u)
+    if (!init || !init.method || init.method === 'GET') {
+      const content = store.get(path)
+      if (content === undefined) return new Response('{}', { status: 404 })
+      return new Response(JSON.stringify({ content: btoa(content) }), { status: 200 })
+    }
+    if (enqueueStatus !== 201) return new Response('api unavailable', { status: enqueueStatus })
+    const body = JSON.parse(init.body)
+    const content = new TextDecoder().decode(
+      Uint8Array.from(atob(body.content), (c) => c.charCodeAt(0)),
+    )
+    if (store.has(path)) return new Response('{}', { status: 422 })
+    store.set(path, content)
+    pushed.push(JSON.parse(content))
+    putPaths.push(path)
     return new Response('{}', { status: 201 })
   }
   globalThis.ctx = {
@@ -83,7 +99,7 @@ async function dispatch(payload, event, options = {}) {
       env,
     )
     await Promise.all(pending)
-    return { status: res.status, body: await res.text(), task: pushed[0] ?? null }
+    return { status: res.status, body: await res.text(), task: pushed[0] ?? null, pushed, putPaths }
   } finally {
     globalThis.fetch = originalFetch
     delete globalThis.ctx
@@ -162,7 +178,11 @@ test('评论事件：必须 @APP 名 + 模式才处理', async () => {
         user: {},
         pull_request: { url: 'https://api.github.com/repos/owner/repo/pulls/9' },
       },
-      comment: { body: '@agent-pr-reviewer work 把日志级别改成 info', user: { login: 'a' } },
+      comment: {
+        body: '@agent-pr-reviewer work 把日志级别改成 info',
+        user: { login: 'a' },
+        author_association: 'COLLABORATOR',
+      },
     },
     'issue_comment',
   )
@@ -259,4 +279,129 @@ test('Gitee 合法路径回归：正确 token 才入队', async () => {
   const none = await dispatch(giteePr, 'Merge Request Hook', { provider: 'gitee' })
   assert.equal(none.status, 401)
   assert.equal(none.task, null)
+})
+
+test('Gitee 评论事件头为 Note Hook 时也能命中评论规则', async () => {
+  const notePayload = {
+    action: 'comment',
+    repository: giteeRepo,
+    issue: { number: 7, title: 't', user: {} },
+    comment: { body: '@agent-pr-reviewer review', user: { login: 'a' } },
+  }
+  const ok = await dispatch(notePayload, 'Note Hook', {
+    provider: 'gitee',
+    giteeToken: GITEE_SECRET,
+  })
+  assert.equal(ok.status, 202)
+  assert.equal(ok.task.mode, 'review')
+  assert.equal(ok.task.is_issue, true)
+
+  // 没有 @ 模式的普通评论仍然丢弃
+  const ignored = await dispatch(
+    { ...notePayload, comment: { body: '随便写点啥', user: { login: 'a' } } },
+    'Note Hook',
+    { provider: 'gitee', giteeToken: GITEE_SECRET },
+  )
+  assert.equal(ignored.status, 204)
+  assert.equal(ignored.task, null)
+})
+
+// ---------------------------------------------------------------- AI 评审意见回归
+
+const commentBase = {
+  action: 'created',
+  repository: repo,
+  issue: { number: 9, title: 't', user: {}, pull_request: { url: 'x' } },
+}
+
+test('work 评论必须来自有仓库权限的可信评论者', async () => {
+  const untrusted = await dispatch(
+    { ...commentBase, comment: { body: '@agent-pr-reviewer work 改代码', user: { login: 'stranger' } } },
+    'issue_comment',
+  )
+  assert.equal(untrusted.status, 204)
+  assert.equal(untrusted.task, null)
+
+  const trusted = await dispatch(
+    {
+      ...commentBase,
+      comment: {
+        body: '@agent-pr-reviewer work 改代码',
+        user: { login: 'a' },
+        author_association: 'MEMBER',
+      },
+    },
+    'issue_comment',
+  )
+  assert.equal(trusted.status, 202)
+  assert.equal(trusted.task.mode, 'work')
+
+  // 显式白名单也能授权（Gitee 等无 author_association 的平台）
+  const allowed = await dispatch(
+    {
+      action: 'comment',
+      repository: giteeRepo,
+      issue: { number: 7, title: 't', user: {} },
+      comment: { body: '@agent-pr-reviewer work 改代码', user: { login: 'boss' } },
+    },
+    'Note Hook',
+    { provider: 'gitee', giteeToken: GITEE_SECRET, env: { ...ENV, TRUSTED_COMMENTERS: 'boss, dev' } },
+  )
+  assert.equal(allowed.status, 202)
+  assert.equal(allowed.task.mode, 'work')
+
+  const notAllowed = await dispatch(
+    {
+      action: 'comment',
+      repository: giteeRepo,
+      issue: { number: 7, title: 't', user: {} },
+      comment: { body: '@agent-pr-reviewer work 改代码', user: { login: 'boss' } },
+    },
+    'Note Hook',
+    { provider: 'gitee', giteeToken: GITEE_SECRET },
+  )
+  assert.equal(notAllowed.status, 204)
+  assert.equal(notAllowed.task, null)
+})
+
+test('入队失败返回可重试的 502，而不是 202', async () => {
+  const res = await dispatch({ action: 'opened', repository: repo, pull_request: pr }, 'pull_request', {
+    enqueueStatus: 503,
+  })
+  assert.equal(res.status, 502)
+  assert.equal(res.task, null)
+})
+
+test('评论重投在入队前去重，不重复跑 agent', async () => {
+  const store = new Map()
+  const notePayload = {
+    action: 'comment',
+    repository: giteeRepo,
+    issue: { number: 7, title: 't', user: {} },
+    comment: { id: 12345, body: '@agent-pr-reviewer review', user: { login: 'a' } },
+  }
+  const opts = { provider: 'gitee', giteeToken: GITEE_SECRET, store }
+  const first = await dispatch(notePayload, 'Note Hook', opts)
+  assert.equal(first.status, 202)
+  assert.equal(first.pushed.length, 1)
+  const second = await dispatch(notePayload, 'Note Hook', opts)
+  assert.equal(second.status, 204)
+  assert.equal(second.pushed.length, 0)
+  assert.equal(store.size, 1)
+})
+
+test('同一毫秒的两个任务路径不冲突', async () => {
+  const originalNow = Date.now
+  Date.now = () => 1700000000000
+  try {
+    const res = await dispatch({ action: 'opened', repository: repo, pull_request: pr }, 'pull_request')
+    assert.equal(res.status, 202)
+    const res2 = await dispatch({ action: 'opened', repository: repo, pull_request: pr }, 'pull_request')
+    assert.equal(res2.status, 202)
+    assert.equal(res.putPaths.length, 1)
+    assert.equal(res2.putPaths.length, 1)
+    assert.notEqual(res.putPaths[0], res2.putPaths[0])
+  } finally {
+    Date.now = originalNow
+  }
 })
