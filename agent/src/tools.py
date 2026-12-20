@@ -25,6 +25,8 @@ MAX_OUTPUT_CHARS = 30_000
 # 命令最大长度限制，防止超长命令导致 shell 参数溢出
 MAX_COMMAND_LENGTH = 8192
 DEFAULT_TIMEOUT = 120.0
+# socket 等待响应的时间比命令本身超时多一些，用于覆盖执行器排队与回传开销
+SOCKET_TIMEOUT_MARGIN = 30.0
 
 
 @dataclass
@@ -83,6 +85,10 @@ def _run_remote(ctx: ShellContext, command: str) -> str:
     req = json.dumps({"command": command, "cwd": ctx.workdir, "timeout": ctx.timeout}).encode("utf-8")
     try:
         with socket.socket(family, socket.SOCK_STREAM) as s:
+            # 执行器内部的 subprocess 有 timeout，但 connect/recv 没有；执行器卡死或
+            # accept 后未回包时会把整个 agent 循环无限期挂住。给 socket 留出比命令
+            # 超时稍宽的余量，覆盖排队、协议编解码与回传开销。
+            s.settimeout(ctx.timeout + SOCKET_TIMEOUT_MARGIN)
             s.connect(addr)
             s.sendall(struct.pack(">I", len(req)) + req)
             hdr = _recvall(s, 4)
