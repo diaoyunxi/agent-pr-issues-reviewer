@@ -100,7 +100,12 @@ def _write_git_creds(secrets: dict) -> Path | None:
     if not lines:
         return None
     path = Path(tempfile.gettempdir()) / ".git-creds-executor"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # 凭据文件里是明文令牌，必须按 0600 创建；默认 umask 下 write_text 会落成
+    # 0644，同机任意用户都能读走令牌。os.chmod 同时修正上一次遗留文件的旧权限。
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.chmod(path, 0o600)
     return path
 
 
