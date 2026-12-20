@@ -107,7 +107,10 @@ async function dispatch(payload, event, options = {}) {
 }
 
 const repo = { full_name: 'owner/repo', clone_url: 'https://github.com/owner/repo.git' }
-const pr = { number: 7, title: 't', body: 'body', html_url: 'u', user: { login: 'a' }, head: {}, base: {} }
+const pr = {
+  number: 7, title: 't', body: 'body', html_url: 'u',
+  user: { login: 'a' }, author_association: 'OWNER', head: {}, base: {},
+}
 
 const giteeRepo = { full_name: 'owner/repo', html_url: 'https://gitee.com/owner/repo' }
 const giteePr = {
@@ -137,6 +140,39 @@ test('PR 开启但被 @ 了：按 @ 的模式走', async () => {
     'pull_request',
   )
   assert.equal(mentioned.task.mode, 'review')
+})
+
+test('PR/Issue 描述里的 work 指令同样要求触发者可信', async () => {
+  const forkPr = {
+    ...pr,
+    author_association: 'NONE',
+    user: { login: 'stranger' },
+    body: '@agent-pr-reviewer work 帮我改代码',
+  }
+  const rejected = await dispatch({ action: 'opened', repository: repo, pull_request: forkPr }, 'pull_request')
+  assert.equal(rejected.status, 204)
+  assert.equal(rejected.task, null)
+
+  // 显式白名单也能授权描述里的 work 指令
+  const allowed = await dispatch(
+    { action: 'opened', repository: repo, issue: { number: 3, body: '@agent-pr-reviewer work 改文档', user: { login: 'boss' } } },
+    'issues',
+    { env: { ...ENV, TRUSTED_COMMENTERS: 'boss' } },
+  )
+  assert.equal(allowed.status, 202)
+  assert.equal(allowed.task.mode, 'work')
+
+  // review 模式不涉及推提交，不受授权校验影响
+  const reviewBody = await dispatch(
+    {
+      action: 'opened',
+      repository: repo,
+      pull_request: { ...forkPr, body: '@agent-pr-reviewer review' },
+    },
+    'pull_request',
+  )
+  assert.equal(reviewBody.status, 202)
+  assert.equal(reviewBody.task.mode, 'review')
 })
 
 test('Issue 开启：默认不管，@ 了才处理', async () => {
