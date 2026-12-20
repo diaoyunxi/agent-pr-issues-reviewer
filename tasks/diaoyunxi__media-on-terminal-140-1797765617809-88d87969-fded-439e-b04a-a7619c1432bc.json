@@ -1,0 +1,19 @@
+{
+  "provider": "github",
+  "repo": "diaoyunxi/media-on-terminal",
+  "pr_number": 140,
+  "is_issue": false,
+  "title": "修复 Release 校验文件被静默跳过导致防篡改失效",
+  "body": "## 问题\n\n`_verify_download_sha256()` 号称在 `py_compile` 之外提供 SHA256 防篡改校验，但两类常见校验文件都会让它静默降级为「未找到条目，跳过校验」：\n\n1. **文件名匹配方向写反**：`if asset_name and fname.lstrip('*') in asset_name`。SHA256SUMS 里写成 `dist/mp-releases.zip`（或带路径前缀）时，较长的一方 `in` 较短的 asset 名必然为 False；反过来短名 `in` 长名又会把无关短文件名误当成本资产条目。\n2. **单 hash 校验文件永远不可用**：单行仅含 hash 的分支条件是 `elif len(parts) == 1 and not asset_name`，而唯一调用点 `check_for_update()` 总是传入 `asset_name`（`_verify_download_sha256(content, checksum_asset[\"url\"], asset_name)`），因此 `mp.py.sha256` / `asset.zip.sha256` 这类格式一律被忽略。\n\n结果：Release 明明提供了校验文件，篡改过的下载内容仍能通过校验（后续 `py_compile` 只校验 Python 语法，zip 资产整体不受其保护）。\n\n## 修改\n\n- 新增单行 hash 文件处理：仅当校验文件恰好一行且不含文件名时，直接与内容哈希比较；不符返回 False。\n- 命名条目匹配改为「去掉 `*` 二进制标记后完全相等，或其 basename 相等」，兼容 `dist/xxx.zip` 与 `*` 前缀，同时避免子串误匹配。\n- 保留「校验文件里没有本资产条目 → 降级跳过」的原有行为，以及所有网络异常降级路径。\n\n## 验证\n\n新增 `tests/test_updater_checksum.py` 共 9 个用例，覆盖 `*`/目录前缀/普通文件名的正确与篡改内容、单 hash 文件的正确与篡改内容、无关条目降级。其中「目录前缀 + 篡改」和「单 hash + 篡改」两条在原代码上失败，修复后 `pytest -q` 全部 40 个用例通过；ruff 对改动文件的 `F,E,S,B` 结果与基线一致（26 项均为既有告警，无新增）。\n",
+  "html_url": "https://github.com/diaoyunxi/media-on-terminal/pull/140",
+  "user": "diaoyunxi",
+  "action": "opened",
+  "mode": "review",
+  "instruction": "",
+  "repo_url": "https://github.com/diaoyunxi/media-on-terminal.git",
+  "base_sha": "1662490748c4816b6fa84f45910ccceda01d1316",
+  "head_sha": "03ed2cc41f8fa74314f213be96847c300dc96247",
+  "base_ref": "main",
+  "head_ref": "fix/checksum-entry-matching",
+  "created_at": "2026-12-20T11:20:17.809Z"
+}
