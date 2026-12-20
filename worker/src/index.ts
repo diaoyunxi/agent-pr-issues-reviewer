@@ -13,7 +13,9 @@
  * - 评论事件（issue_comment / note）：只有正文里 `@BOT_NAME ` 之后跟 review / work 才处理，
  *   否则连同 Issue 上的评论一起丢弃；
  * - @ 的识别：`@` + BOT_NAME + 一个空格，后面第一个词是 review 或 work；
- *   review → 评审，work → 按后面的自然语言描述干活。
+ *   review → 评审，work → 按后面的自然语言描述干活；
+ * - work 会用可信令牌推提交，因此不论指令出现在评论还是 PR/Issue 描述，
+ *   都要求触发者具备写权限（author_association）或在 TRUSTED_COMMENTERS 白名单内。
  *
  * 写本仓库（tasks/ 目录）的身份：GitHub 优先用 App 安装令牌，拿不到回退个人令牌；
  * Gitee 始终用个人令牌（GITEE_PAT），见 app-auth.ts。
@@ -213,10 +215,11 @@ function parsePayload(
   const task = provider === 'gitee'
     ? parseGiteePayload(payload, botName, comment)
     : parseGitHubPayload(payload, botName, comment)
-  // 评论者可以只是路过留言：work 模式会用可信令牌向目标仓库提交代码，
-  // 因此必须确认评论者具备仓库写权限（或等价的显式可信授权）才能入队。
-  if (task && comment && task.mode === 'work' && !isTrustedCommenter(provider, payload, env)) {
-    console.warn('[worker] 拒绝无写权限评论者触发 work 任务')
+  // work 模式会用可信令牌向目标仓库提交代码，因此无论指令来自评论还是
+  // PR/Issue 描述，都必须确认触发者具备仓库写权限（或等价的显式可信授权）。
+  // 只校验评论事件会让 fork PR 作者在 PR 描述里写 `@BOT work ...` 直接绕过。
+  if (task && task.mode === 'work' && !isTrustedActor(provider, payload, env, comment)) {
+    console.warn('[worker] 拒绝无写权限触发者发起 work 任务')
     return { task: null, isComment: comment }
   }
   return { task, isComment: comment }
@@ -232,15 +235,27 @@ function trustedCommenters(env: Env): Set<string> {
   )
 }
 
-/** work 模式的评论者授权校验：GitHub 用 author_association，Gitee 用显式白名单（fail-closed） */
-function isTrustedCommenter(provider: 'github' | 'gitee', payload: any, env: Env): boolean {
-  const login = String(payload.comment?.user?.login ?? payload.comment?.user?.username ?? '').toLowerCase()
-  const allow = trustedCommenters(env)
-  if (provider === 'github') {
-    const association = String(payload.comment?.author_association ?? '').toUpperCase()
-    if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association)) return true
+/** 取出本次 work 指令的触发者身份（评论优先，其次 PR/Issue 作者） */
+function actorIdentity(payload: any, isComment: boolean): { login: string; association: string } {
+  const source = isComment || payload.comment
+    ? payload.comment ?? {}
+    : payload.pull_request ?? payload.issue ?? {}
+  return {
+    login: String(source.user?.login ?? source.user?.username ?? '').toLowerCase(),
+    association: String(source.author_association ?? '').toUpperCase(),
   }
-  return Boolean(login) && allow.has(login)
+}
+
+/** work 模式授权校验：GitHub 用 author_association，其余情况一律靠显式白名单（fail-closed） */
+function isTrustedActor(
+  provider: 'github' | 'gitee',
+  payload: any,
+  env: Env,
+  isComment: boolean,
+): boolean {
+  const { login, association } = actorIdentity(payload, isComment)
+  if (provider === 'github' && ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association)) return true
+  return Boolean(login) && trustedCommenters(env).has(login)
 }
 
 /**
