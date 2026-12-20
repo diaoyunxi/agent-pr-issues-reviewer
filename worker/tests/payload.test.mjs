@@ -405,3 +405,25 @@ test('同一毫秒的两个任务路径不冲突', async () => {
     Date.now = originalNow
   }
 })
+
+test('Gitee PR 合并/关闭事件不再触发审查任务', async () => {
+  for (const action of ['merge', 'merged', 'close', 'closed']) {
+    const res = await dispatch({ ...giteePr, action }, 'Merge Request Hook', {
+      provider: 'gitee',
+      giteeToken: GITEE_SECRET,
+    })
+    assert.equal(res.status, 204, `action=${action} 应被忽略`)
+    assert.equal(res.task, null)
+  }
+})
+
+test('Gitee PR 正常 action 仍照常入队', async () => {
+  for (const action of ['open', 'reopen', 'update']) {
+    const res = await dispatch({ ...giteePr, action }, 'Merge Request Hook', {
+      provider: 'gitee',
+      giteeToken: GITEE_SECRET,
+    })
+    assert.equal(res.status, 202, `action=${action} 应入队`)
+    assert.equal(res.task.provider, 'gitee')
+  }
+})

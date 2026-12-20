@@ -394,6 +394,11 @@ function parseGiteePayload(payload: any, botName: string, isComment: boolean): R
 
   // Gitee 的 PR 事件里 pull_request 与 issue 事件里 issue 的结构与 GitHub 不同名
   if (payload.pull_request) {
+    // GitHub 分支用 action 白名单挡掉关闭/合并等终态事件；Gitee 的
+    // Merge Request Hook 同样会在 merge / close 时推送，这里按终态排除，
+    // 避免已合并、已关闭的 PR 还拉起一次 AI 审查、白耗 Actions 额度。
+    // 用「排除终态」而非白名单，是为了不误拒 Gitee 其它合法的 action 取值。
+    if (['merge', 'merged', 'close', 'closed'].includes(action)) return null
     const pr = payload.pull_request
     const { mode, instruction } = prEventMode(payload, botName)
     return {
