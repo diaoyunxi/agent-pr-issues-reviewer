@@ -9,10 +9,11 @@ on:
   repository_dispatch:
     types: [ai-review]
 
-# 同一 PR 的多次提交只保留最新一次审查，旧任务直接被取消
+# 同一控制仓库 ref 上的任务排队等待，绝不取消已开始的任务：
+# 每个 run 只处理自己那次 push 变更的任务文件，取消会让先入队的任务没有审查/失败回写。
 concurrency:
   group: ai-review-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -206,9 +207,12 @@ jobs:
 
       - name: Cleanup task file
         if: always()
+        env:
+          # task_file 来自仓库内文件名，属不可信输入；经 env 传递，避免插值进 run 脚本后
+          # 被 $(...) / 反引号之类的 shell 元字符夺走控制权（此 job 持有 PAT_TOKEN）。
+          TASK_FILE: ${{ steps.task.outputs.task_file }}
         run: |
           set -euo pipefail
-          TASK_FILE="${{ steps.task.outputs.task_file }}"
           if [ -z "$TASK_FILE" ] || [ ! -f "$TASK_FILE" ]; then
             echo "无任务文件需要清理" && exit 0
           fi

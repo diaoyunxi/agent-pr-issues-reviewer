@@ -61,10 +61,9 @@ interface ReviewTask {
 }
 
 export default {
-  // 第三个参数 ctx 是 Workers 运行时注入的 ExecutionContext，用来注册 waitUntil。
-  // 注意：globalThis.ctx 在 Workers 里并不存在，靠它注册后台任务时 waitUntil 从未生效，
-  // push 会随响应返回被终止，任务永远入不了队。
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  // 入队必须在应答前完成，因此不用 waitUntil 注册后台任务：
+  // 后台 push 失败时响应已经发出，发送方不会重试，任务会静默丢失。
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     if (request.method !== 'POST') {
       return new Response('Method Not Allowed', { status: 405 })
     }
@@ -82,8 +81,11 @@ export default {
     }
 
     let task: ReviewTask | null
+    let isComment = false
     try {
-      task = parsePayload(provider, JSON.parse(rawBody), request, env)
+      const parsed = parsePayload(provider, JSON.parse(rawBody), request, env)
+      task = parsed.task
+      isComment = parsed.isComment
     } catch (err) {
       return new Response(`Bad payload: ${(err as Error).message}`, { status: 400 })
     }
@@ -94,18 +96,24 @@ export default {
       return new Response(null, { status: 204 })
     }
 
-    // 先返回 202，再让 Push 过程继续跑，避免 Webhook 发送方等超时
-    const work = pushTaskToControlRepo(env, task).catch((err) => {
+    // 评论事件的投递标识：GitHub 重投沿用同一 X-GitHub-Delivery，
+    // 没有该头时用评论 id + 正文派生，保证重投得到同一个去重键。
+    const deliveryId =
+      (provider === 'github'
+        ? request.headers.get('x-github-delivery')
+        : request.headers.get('x-gitee-delivery')) ??
+      `${JSON.parse(rawBody).comment?.id ?? ''}:${task.body}`
+
+    // 入队必须先于确认：把失败吞掉再回 202 会让发送方不再重试，任务凭空消失。
+    // 持久化成功（或确认是重复投递）后才应答。
+    try {
+      const outcome = await pushTaskToControlRepo(env, task, isComment ? deliveryId : null)
+      // 重复的评论投递已成功处理过，回 204 让发送方不再重试，也不重复跑 agent
+      if (outcome === 'duplicate') return new Response(null, { status: 204 })
+    } catch (err) {
       console.error('push task failed', err)
-    })
-
-    // waitUntil 保证响应返回后 push 仍会跑完；没有 ctx 时（比如单元测试）退化为同步等待
-    if (ctx && typeof ctx.waitUntil === 'function') {
-      ctx.waitUntil(work)
-    } else {
-      await work
+      return new Response('Failed to enqueue task', { status: 502 })
     }
-
     return new Response('Accepted', { status: 202 })
   },
 }
@@ -172,13 +180,27 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
+/**
+ * 统一事件名：GitHub 用 snake_case，Gitee 下发的是 `Note Hook` / `Merge Request Hook`
+ * 这类带空格与 Hook 后缀的形式。这里去掉后缀、转成 snake_case，避免评论事件因
+ * 头值形如 `Note Hook` 而匹配不上精确的 'note'，导致评论链路静默失效。
+ */
+function normalizeEventName(event: string): string {
+  return event.trim().toLowerCase().replace(/\s*hook$/, '').trim().replace(/[\s-]+/g, '_')
+}
+
+/** 两个平台各自的评论事件名 */
+function isCommentEvent(event: string): boolean {
+  return event === 'issue_comment' || event === 'note'
+}
+
 /** 把两个平台的 Payload 归一化成同一份任务描述 */
 function parsePayload(
   provider: 'github' | 'gitee',
   payload: any,
   request: Request,
   env: Env,
-): ReviewTask | null {
+): { task: ReviewTask | null; isComment: boolean } {
   // 机器人 @ 名来自环境变量 BOT_NAME；不配就退化成"任意 @ 提及"
   const botName = (env.BOT_NAME ?? '').trim()
   // 评论事件（GitHub issue_comment / Gitee note）与 PR 等事件的处理规则不同，先区分开
@@ -187,10 +209,38 @@ function parsePayload(
   const event = (provider === 'gitee'
     ? request.headers.get('x-gitee-event')
     : request.headers.get('x-github-event')) ?? ''
-  const comment = event.trim() === 'issue_comment' || event.trim() === 'note'
-  return provider === 'gitee'
+  const comment = isCommentEvent(normalizeEventName(event))
+  const task = provider === 'gitee'
     ? parseGiteePayload(payload, botName, comment)
     : parseGitHubPayload(payload, botName, comment)
+  // 评论者可以只是路过留言：work 模式会用可信令牌向目标仓库提交代码，
+  // 因此必须确认评论者具备仓库写权限（或等价的显式可信授权）才能入队。
+  if (task && comment && task.mode === 'work' && !isTrustedCommenter(provider, payload, env)) {
+    console.warn('[worker] 拒绝无写权限评论者触发 work 任务')
+    return { task: null, isComment: comment }
+  }
+  return { task, isComment: comment }
+}
+
+/** 可信评论者集合：显式配置的用户名（逗号分隔） */
+function trustedCommenters(env: Env): Set<string> {
+  return new Set(
+    (env.TRUSTED_COMMENTERS ?? '')
+      .split(',')
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean),
+  )
+}
+
+/** work 模式的评论者授权校验：GitHub 用 author_association，Gitee 用显式白名单（fail-closed） */
+function isTrustedCommenter(provider: 'github' | 'gitee', payload: any, env: Env): boolean {
+  const login = String(payload.comment?.user?.login ?? payload.comment?.user?.username ?? '').toLowerCase()
+  const allow = trustedCommenters(env)
+  if (provider === 'github') {
+    const association = String(payload.comment?.author_association ?? '').toUpperCase()
+    if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association)) return true
+  }
+  return Boolean(login) && allow.has(login)
 }
 
 /**
@@ -397,12 +447,19 @@ function parseGiteePayload(payload: any, botName: string, isComment: boolean): R
   return null
 }
 
-async function pushTaskToControlRepo(env: Env, task: ReviewTask): Promise<void> {
+async function pushTaskToControlRepo(
+  env: Env,
+  task: ReviewTask,
+  deliveryId: string | null,
+): Promise<'enqueued' | 'duplicate'> {
   const api = (env.GITHUB_API ?? 'https://api.github.com').replace(/\/$/, '')
-  // 文件名带时间戳，保证同一 PR 并发到达时不会互相覆盖
   const repoName = task.repo.replace('/', '__')
-  const path = `tasks/${repoName}-${task.pr_number}-${Date.now()}.json`
-  const url = `${api}/repos/${env.CONTROL_REPO}/contents/${path}`
+  const content = JSON.stringify(task, null, 2)
+  // 普通任务用时间戳 + UUID，保证同毫秒到达的两个任务也不会撞同一个路径；
+  // 评论任务用投递标识派生稳定路径，配合内容比对实现重投去重。
+  const unique = `${Date.now()}-${crypto.randomUUID()}`
+  const stable = deliveryId ? await deliverySuffix(deliveryId, task) : null
+  const makePath = (suffix: string) => `tasks/${repoName}-${task.pr_number}-${suffix}.json`
 
   // 本仓库在 GitHub，只能用 GitHub 侧身份；Gitee 的 App 令牌换不来 GitHub 写权限
   const { token, source } = await resolveToken(env, 'github')
@@ -410,27 +467,44 @@ async function pushTaskToControlRepo(env: Env, task: ReviewTask): Promise<void> 
     console.warn('[push-task] GitHub App 不可用，已回退 GITHUB_PAT')
   }
 
-  const res = await fetch(url, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-      'User-Agent': 'agent-pr-reviewer-worker',
-    },
-    body: JSON.stringify({
-      message: `chore: enqueue ${task.mode} task for ${task.repo}#${task.pr_number}`,
-      // 注意：入队提交不能带 [skip ci]。本仓库的 ai-review.yml 正是靠
-      // push 到 tasks/*.json 触发的，GitHub Actions 遇到 [skip ci] 会跳过该 workflow，
-      // 会导致「入队提交把自己要触发的审查流程跳过了」——任务永远跑不起来。
-      // 清理提交那边的 [skip ci] 才是对的（防死循环），两者不要混淆。
-      content: base64Encode(JSON.stringify(task, null, 2)),
-    }),
-  })
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+    'User-Agent': 'agent-pr-reviewer-worker',
+  }
+  const write = async (path: string, sha?: string) =>
+    fetch(`${api}/repos/${env.CONTROL_REPO}/contents/${path}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: `chore: enqueue ${task.mode} task for ${task.repo}#${task.pr_number}`,
+        // 注意：入队提交不能带 [skip ci]。本仓库的 ai-review.yml 正是靠
+        // push 到 tasks/*.json 触发的，GitHub Actions 遇到 [skip ci] 会跳过该 workflow，
+        // 会导致「入队提交把自己要触发的审查流程跳过了」——任务永远跑不起来。
+        // 清理提交那边的 [skip ci] 才是对的（防死循环），两者不要混淆。
+        content: base64Encode(content),
+        ...(sha ? { sha } : {}),
+      }),
+    })
 
+  let res = await write(makePath(stable ?? unique))
+  if ((res.status === 409 || res.status === 422) && stable) {
+    // 稳定的投递路径已存在 ⇒ 这一条评论已经入过队。重投时直接确认，
+    // 不再跑一次 agent（内容里的 created_at 每次生成都不同，不能靠内容比对判重）。
+    return 'duplicate'
+  }
   if (!res.ok) {
     throw new Error(`GitHub contents API ${res.status}: ${await res.text()}`)
   }
+  return 'enqueued'
+}
+
+/** 投递标识派生稳定后缀（SHA-256 前 16 位十六进制），不含路径分隔符 */
+async function deliverySuffix(deliveryId: string, task: ReviewTask): Promise<string> {
+  const raw = `${task.provider}:${deliveryId}:${task.repo}:${task.pr_number}:${task.mode}:${task.instruction}`
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+  return [...new Uint8Array(digest)].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 /** Workers 无 btoa 对宽字符的支持，先 UTF-8 编码再转 base64 */

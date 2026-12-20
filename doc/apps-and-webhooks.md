@@ -77,15 +77,14 @@ Gitee 不走 App 身份，直接用**个人令牌（PAT）**：在 Gitee → 设
 | GitHub | `issue_comment` | 正文含 `@BOT_NAME review\|work` | 按 @ 的模式；否则丢弃（204） |
 | GitHub | `issues`(opened) | 正文含 `@BOT_NAME review\|work` | 按 @ 的模式；否则丢弃 |
 | Gitee | Merge Request | `pull_request` 字段存在 | 同 GitHub 的 PR |
-| Gitee | 评论（Note） | `x-gitee-event` == `note` | 必须 @ + 模式词，否则丢弃 |
+| Gitee | 评论（Note Hook） | `x-gitee-event` 归一化后为 `note` | 必须 @ + 模式词，否则丢弃 |
 | Gitee | Issue | `issue` 字段存在且 @ 了 | 按 @ 的模式；否则丢弃 |
 
-### 两个要现场核对的点
+### 排查提示
 
-1. **Gitee 评论事件的 header 值**：Worker 是**精确匹配** `note` 才按评论处理。
-   Gitee 官方示例里 header 形如 `Note Hook`。若实际下发的是带空格的形式，评论链路不会命中——
-   去 Cloudflare 的「实时日志 / Workers Logs」看一次真实 `X-Gitee-Event` 值确认；
-   不匹配就把该值规范化（或在 Worker 侧改成 `event.includes('note')` 之类的宽松判定）后再回归一次。
+1. **Gitee 事件名已归一化**：Gitee 下发的 `X-Gitee-Event` 形如 `Note Hook` / `Merge Request Hook`，
+   Worker 会去掉 `Hook` 后缀、转小写与 snake_case 后再判定，无需现场核对或自行改写 header。
+   评论没触发时，优先查 WebHook 密码是否与 `GITEE_WEBHOOK_SECRET` 一致、评论正文是否含 `@BOT_NAME review|work`。
 2. **GitHub 行内评论不触发**：只订阅了 `Issue comment`，PR 的行内 review comment 不会进来，属预期行为。
 
 ---
